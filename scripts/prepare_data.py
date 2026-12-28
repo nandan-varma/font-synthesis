@@ -7,43 +7,49 @@ Usage:
     python scripts/prepare_data.py --extract-only  # extract archives only
 
 Required archives in project root:
-    xml.tgz.zip          (available - original form XMLs for writer IDs)
     lineStrokes-all.tar.gz   (download from IAM On-Line database)
     ascii-all.tar.gz         (download from IAM On-Line database)
 
-Register at: https://fki.tic.teia.ch/databases/iam-on-line-handwriting-database
+Register at: https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database
 """
 
 import argparse
 import os
+import sys
 import tarfile
-import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
-from scipy.signal import savgol_filter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from handwriting.alphabet import MAX_CHAR_LEN, MAX_STROKE_LEN, alphabet  # noqa: E402
+from handwriting.draw import align, coords_to_offsets, denoise, normalize  # noqa: E402
 
 PROCESSED_DIR = "model/data/processed"
 RAW_DIR = "model/data/raw"
-MAX_STROKE_LEN = 1200
-MAX_CHAR_LEN = 75
 
-_alphabet = [
-    '\x00', ' ', '!', '"', '#', "'", '(', ')', ',', '-', '.',
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';',
-    '?', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K',
-    'L', 'M', 'N', 'O', 'P', 'R', 'S', 'T', 'U', 'V', 'W', 'Y',
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l',
-    'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x',
-    'y', 'z',
-]
-_alpha_to_num = {c: i for i, c in enumerate(_alphabet)}
+_alpha_to_num = {c: i for i, c in enumerate(alphabet)}
 
 
 # ── Archive extraction ──────────────────────────────────────────────────────
 
-def _extract(archive: str, dest: str, is_zip_wrapping_tgz: bool = False):
+def _safe_extract_tar(tar: tarfile.TarFile, dest_path: Path) -> None:
+    dest_root = dest_path.resolve()
+    for member in tar.getmembers():
+        target = (dest_root / member.name).resolve()
+        if target != dest_root and not target.is_relative_to(dest_root):
+            raise ValueError(f"Refusing to extract outside {dest_root}: {member.name}")
+        if not (member.isfile() or member.isdir()):
+            raise ValueError(f"Refusing to extract non-regular file: {member.name}")
+    try:
+        tar.extractall(dest_path, filter="data")
+    except TypeError:  # Python < 3.12 has no filter parameter
+        tar.extractall(dest_path)
+
+
+def _extract(archive: str, dest: str):
     if not os.path.exists(archive):
         return False
     dest_path = Path(dest)
@@ -52,57 +58,24 @@ def _extract(archive: str, dest: str, is_zip_wrapping_tgz: bool = False):
         return True
     print(f"  Extracting {archive} → {dest}/")
     dest_path.mkdir(parents=True, exist_ok=True)
-    if is_zip_wrapping_tgz:
-        with zipfile.ZipFile(archive, 'r') as z:
-            inner = z.namelist()[0]
-            with z.open(inner) as f:
-                with tarfile.open(fileobj=f, mode='r:gz') as t:
-                    t.extractall(dest)
-    else:
-        with tarfile.open(archive, 'r:gz') as t:
-            t.extractall(dest)
-    print(f"    Done.")
+    with tarfile.open(archive, 'r:gz') as t:
+        _safe_extract_tar(t, dest_path)
+    print("    Done.")
     return True
 
 
 def extract_archives():
     print("Extracting archives...")
-    _extract("xml.tgz.zip",            os.path.join(RAW_DIR, "original"),    is_zip_wrapping_tgz=True)
-    _extract("lineStrokes-all.tar.gz", os.path.join(RAW_DIR, "lineStrokes"), is_zip_wrapping_tgz=False)
-    _extract("ascii-all.tar.gz",       os.path.join(RAW_DIR, "ascii"),       is_zip_wrapping_tgz=False)
+    _extract("lineStrokes-all.tar.gz", os.path.join(RAW_DIR, "lineStrokes"))
+    _extract("ascii-all.tar.gz",       os.path.join(RAW_DIR, "ascii"))
 
 
 # ── Stroke processing ───────────────────────────────────────────────────────
 
-def _align(coords: np.ndarray) -> np.ndarray:
-    coords = np.copy(coords)
-    x_mat = np.c_[np.ones(len(coords)), coords[:, 0]]
-    coef  = np.linalg.lstsq(x_mat, coords[:, 1], rcond=None)[0]
-    theta = float(np.arctan(coef[1]))
-    R = np.array([[np.cos(theta), -np.sin(theta)],
-                  [np.sin(theta),  np.cos(theta)]])
-    coords[:, :2] = coords[:, :2] @ R - coef[0]
-    return coords
-
-
-def _denoise(coords: np.ndarray) -> np.ndarray:
-    strokes = np.split(coords, np.where(coords[:, 2] == 1)[0] + 1, axis=0)
-    out = []
-    for s in strokes:
-        if len(s) == 0:
-            continue
-        if len(s) >= 7:
-            s = s.copy()
-            s[:, 0] = savgol_filter(s[:, 0], 7, 3, mode='nearest')
-            s[:, 1] = savgol_filter(s[:, 1], 7, 3, mode='nearest')
-        out.append(s)
-    return np.vstack(out) if out else coords
-
-
 def get_stroke_sequence(filename: str) -> np.ndarray | None:
     try:
         root = ElementTree.parse(filename).getroot()
-    except Exception:
+    except (OSError, ElementTree.ParseError):
         return None
     stroke_sets = [e for e in root if e.tag == 'StrokeSet']
     if not stroke_sets:
@@ -115,15 +88,10 @@ def get_stroke_sequence(filename: str) -> np.ndarray | None:
     if not coords:
         return None
     coords = np.array(coords, dtype=np.float32)
-    coords = _align(coords)
-    coords = _denoise(coords)
-    offsets = np.concatenate([coords[1:, :2] - coords[:-1, :2], coords[1:, 2:3]], axis=1)
-    offsets = np.concatenate([np.array([[0, 0, 1]], dtype=np.float32), offsets], axis=0)
-    offsets = offsets[:MAX_STROKE_LEN]
-    norms = np.linalg.norm(offsets[:, :2], axis=1)
-    med = float(np.median(norms[norms > 0])) or 1.0
-    offsets[:, :2] /= med
-    return offsets
+    coords = align(coords)
+    coords = denoise(coords)
+    offsets = coords_to_offsets(coords)[:MAX_STROKE_LEN]
+    return normalize(offsets)
 
 
 def _encode(s: str) -> np.ndarray:
@@ -131,7 +99,8 @@ def _encode(s: str) -> np.ndarray:
 
 
 def _parse_ascii(filename: str):
-    text = open(filename, 'r', errors='replace').read()
+    with open(filename, 'r', errors='replace') as f:
+        text = f.read()
     text = text.replace(r'%%%%%%%%%%%', '\n')
     parts = [p.strip() for p in text.split('\n')]
     try:
@@ -145,13 +114,12 @@ def _parse_ascii(filename: str):
 def _collect():
     ascii_root = os.path.join(RAW_DIR, "ascii")
     ls_root    = os.path.join(RAW_DIR, "lineStrokes")
-    orig_root  = os.path.join(RAW_DIR, "original")
     blacklist  = set()
     bl_path = "model/data/blacklist.npy"
     if os.path.exists(bl_path):
         blacklist = set(np.load(bl_path, allow_pickle=True))
 
-    stroke_fnames, transcriptions, writer_ids = [], [], []
+    stroke_fnames, transcriptions = [], []
     for dirpath, dirnames, filenames in os.walk(ascii_root):
         if dirnames:
             continue
@@ -164,7 +132,8 @@ def _collect():
 
             stem = os.path.splitext(fname)[0]
             last = stem[-1] if stem[-1].isalpha() else ''
-            ls_dir = dirpath.replace('ascii', 'lineStrokes')
+            rel_dir = os.path.relpath(dirpath, ascii_root)
+            ls_dir = os.path.join(ls_root, rel_dir)
             prefix = os.path.split(dirpath)[-1] + last + '-'
             if not os.path.isdir(ls_dir):
                 continue
@@ -172,18 +141,6 @@ def _collect():
             ls_files = sorted(f for f in os.listdir(ls_dir) if f.startswith(prefix))
             if not ls_files:
                 continue
-
-            writer_id = 0
-            orig_dir  = dirpath.replace('ascii', 'original')
-            orig_xml  = os.path.join(orig_dir, 'strokes' + last + '.xml')
-            if os.path.exists(orig_xml):
-                try:
-                    root = ElementTree.parse(orig_xml).getroot()
-                    gen  = root.find('General')
-                    if gen is not None and len(gen):
-                        writer_id = int(gen[0].attrib.get('writerID', '0'))
-                except Exception:
-                    pass
 
             seqs = _parse_ascii(full)
             if len(seqs) != len(ls_files):
@@ -194,16 +151,15 @@ def _collect():
                     continue
                 stroke_fnames.append(os.path.join(ls_dir, lsf))
                 transcriptions.append(seq)
-                writer_ids.append(writer_id)
 
-    return stroke_fnames, transcriptions, writer_ids
+    return stroke_fnames, transcriptions
 
 
 # ── Main prepare ────────────────────────────────────────────────────────────
 
 def prepare():
     print("Collecting sample list...")
-    fnames, transcriptions, _ = _collect()
+    fnames, transcriptions = _collect()
     n = len(fnames)
     print(f"Found {n} samples — processing...")
 
@@ -249,7 +205,7 @@ if __name__ == "__main__":
         ls_dir    = os.path.join(RAW_DIR, "lineStrokes")
         if not os.path.isdir(ascii_dir) or not os.path.isdir(ls_dir):
             print("\nERROR: Missing IAM On-Line stroke data.")
-            print("Register at: https://fki.tic.teia.ch/databases/iam-on-line-handwriting-database")
+            print("Register at: https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database")
             print("Download and place in project root:")
             print("  lineStrokes-all.tar.gz")
             print("  ascii-all.tar.gz")

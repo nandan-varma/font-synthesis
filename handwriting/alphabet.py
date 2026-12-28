@@ -1,4 +1,3 @@
-from collections import defaultdict
 import numpy as np
 
 alphabet = [
@@ -11,12 +10,23 @@ alphabet = [
     'y', 'z',
 ]
 
+VOCAB_SIZE = len(alphabet)
 MAX_STROKE_LEN = 1200
 MAX_CHAR_LEN = 75
 
-_alpha_to_num: defaultdict = defaultdict(int, {c: i for i, c in enumerate(alphabet)})
+_alpha_to_num = {c: i for i, c in enumerate(alphabet)}
 
 
 def encode(text: str) -> np.ndarray:
-    """Encode text to an array of alphabet indices, null-terminated."""
+    """Encode text to alphabet indices, null-terminated.
+
+    Raises ValueError if text contains characters outside the supported
+    alphabet.
+    """
+    invalid = sorted({c for c in text if c not in _alpha_to_num})
+    if invalid:
+        raise ValueError(
+            f"Unsupported characters {invalid!r}; valid characters are "
+            f"{''.join(alphabet[1:])!r}"
+        )
     return np.array([_alpha_to_num[c] for c in text] + [0], dtype=np.int64)

@@ -1,16 +1,23 @@
 import argparse
+import shutil
+import tempfile
+from pathlib import Path
 import xml.etree.ElementTree as ET
-from svglib.svglib import svg2rlg
-from reportlab.graphics import renderPDF
 
 
 def remove_start_line(svg_path):
     tree = ET.parse(svg_path)
     root = tree.getroot()
-    for path in root.findall(".//{http://www.w3.org/2000/svg}path"):
-        path_d = path.get("d").split(" ", 1)[1]
-        path.set("d", path_d)
+    changed = False
+    for path in root.iter():
+        if path.tag.rsplit("}", 1)[-1] != "path":
+            continue
+        d = path.get("d")
+        if d and d.startswith("M0,0 "):
+            path.set("d", d[len("M0,0 "):])
+            changed = True
     tree.write(svg_path)
+    return changed
 
 
 def main():
@@ -20,10 +27,26 @@ def main():
     parser.add_argument("--fix-paths", action="store_true", help="Strip leading move command from each path")
     args = parser.parse_args()
 
-    if args.fix_paths:
-        remove_start_line(args.input)
+    try:
+        from svglib.svglib import svg2rlg
+        from reportlab.graphics import renderPDF
+    except ImportError as exc:
+        raise SystemExit(
+            "pdf.py requires optional dependencies; install with: "
+            "pip install -e '.[pdf]'"
+        ) from exc
 
-    drawing = svg2rlg(args.input)
+    if args.fix_paths:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixed_svg = Path(tmp) / "input.svg"
+            shutil.copyfile(args.input, fixed_svg)
+            remove_start_line(fixed_svg)
+            drawing = svg2rlg(str(fixed_svg))
+    else:
+        drawing = svg2rlg(args.input)
+
+    if drawing is None:
+        raise SystemExit(f"Could not parse SVG: {args.input}")
     renderPDF.drawToFile(drawing, args.output)
     print(f"Written to {args.output}")
 

@@ -35,7 +35,10 @@ def denoise(coords: np.ndarray) -> np.ndarray:
 def normalize(offsets: np.ndarray) -> np.ndarray:
     offsets = np.copy(offsets)
     norms = np.linalg.norm(offsets[:, :2], axis=1)
-    median = float(np.median(norms[norms > 0])) or 1.0
+    positive = norms[norms > 0]
+    median = float(np.median(positive)) if positive.size else 1.0
+    if not np.isfinite(median) or median == 0:
+        median = 1.0
     offsets[:, :2] /= median
     return offsets
 
@@ -46,7 +49,9 @@ def offsets_to_coords(offsets: np.ndarray) -> np.ndarray:
 
 def coords_to_offsets(coords: np.ndarray) -> np.ndarray:
     offsets = np.concatenate([coords[1:, :2] - coords[:-1, :2], coords[1:, 2:3]], axis=1)
-    return np.concatenate([np.array([[0, 0, 1]]), offsets], axis=0)
+    start = np.zeros((1, 3), dtype=np.result_type(coords.dtype, np.float32))
+    start[0, 2] = 1
+    return np.concatenate([start, offsets], axis=0)
 
 
 def draw_svg(
@@ -56,8 +61,22 @@ def draw_svg(
     stroke_colors: Optional[List[str]] = None,
     stroke_widths: Optional[List[float]] = None,
 ) -> None:
-    stroke_colors = stroke_colors or ['black'] * len(lines)
-    stroke_widths = stroke_widths or [2] * len(lines)
+    if len(strokes) != len(lines):
+        raise ValueError(
+            f"Got {len(strokes)} stroke arrays for {len(lines)} lines"
+        )
+    if stroke_colors is None:
+        stroke_colors = ['black'] * len(lines)
+    elif len(stroke_colors) != len(lines):
+        raise ValueError(
+            f"Got {len(stroke_colors)} stroke colors for {len(lines)} lines"
+        )
+    if stroke_widths is None:
+        stroke_widths = [2] * len(lines)
+    elif len(stroke_widths) != len(lines):
+        raise ValueError(
+            f"Got {len(stroke_widths)} stroke widths for {len(lines)} lines"
+        )
 
     line_height = 60
     view_width = 1000

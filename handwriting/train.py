@@ -10,33 +10,27 @@ import torch.nn as nn
 
 from .config import Config
 from .dataset import get_dataloader
+from .device import auto_device
 from .loss import mdn_loss
 from .model import HandwritingRNN
-
-
-def _auto_device() -> torch.device:
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
 
 
 def _find_latest(checkpoint_dir: str):
     p = os.path.join(checkpoint_dir, "latest.pt")
     if os.path.exists(p):
-        info = torch.load(p, map_location='cpu', weights_only=False)
+        info = torch.load(p, map_location='cpu', weights_only=True)
         if os.path.exists(info['path']):
             return info['path']
     return None
 
 
-def _save(model, optimizer, step: int, cfg: Config):
+def _save(model, optimizer, scheduler, step: int, cfg: Config):
     path = os.path.join(cfg.checkpoint_dir, f"model-{step}.pt")
     torch.save({
         'step': step,
         'model': model.state_dict(),
         'optimizer': optimizer.state_dict(),
+        'scheduler': scheduler.state_dict(),
         'config': vars(cfg),
     }, path)
     torch.save({'step': step, 'path': path},
@@ -47,17 +41,22 @@ def _save(model, optimizer, step: int, cfg: Config):
 def train(cfg: Config | None = None):
     if cfg is None:
         cfg = Config()
+    if cfg.grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps must be >= 1")
+    if cfg.total_steps // cfg.grad_accum_steps < 1:
+        raise ValueError("total_steps must be >= grad_accum_steps")
 
-    device = _auto_device()
-    if device.type == "mps":
-        torch.backends.mps.enable_fallback_computations = True
+    device = auto_device()
     print(f"Device : {device}")
 
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
     train_loader = get_dataloader(cfg, "train")
-    val_loader   = get_dataloader(cfg, "val")
-    train_iter   = iter(train_loader)
+    if len(train_loader) == 0:
+        raise RuntimeError(
+            f"Training split has fewer than batch_size={cfg.batch_size} samples"
+        )
+    train_iter = iter(train_loader)
 
     model = HandwritingRNN(
         lstm_size=cfg.lstm_size,
@@ -82,9 +81,19 @@ def train(cfg: Config | None = None):
     start_step = 0
     latest = _find_latest(cfg.checkpoint_dir)
     if latest:
-        ckpt = torch.load(latest, map_location=device, weights_only=False)
+        ckpt = torch.load(latest, map_location=device, weights_only=True)
         model.load_state_dict(ckpt['model'])
         optimizer.load_state_dict(ckpt['optimizer'])
+        expected_steps = cfg.total_steps // cfg.grad_accum_steps
+        saved_steps = ckpt['scheduler'].get('total_steps')
+        if saved_steps != expected_steps:
+            raise ValueError(
+                f"Checkpoint was trained for {saved_steps} optimizer steps, "
+                f"but this run is configured for {expected_steps}. "
+                "Use the same --steps/--grad-accum values or start a new "
+                "checkpoint directory."
+            )
+        scheduler.load_state_dict(ckpt['scheduler'])
         start_step = ckpt['step']
         print(f"Resumed from step {start_step}")
 
@@ -102,14 +111,14 @@ def train(cfg: Config | None = None):
 
         x     = batch['x'].to(device)                          # (B, T, 3)
         c     = batch['c'].to(device)                          # (B, T_c)
-        x_len = torch.tensor(batch['x_len'], device=device)
-        c_len = torch.tensor(batch['c_len'], device=device)
+        x_len = batch['x_len'].to(device)
+        c_len = batch['c_len'].to(device)
 
         x_in   = x[:, :-1, :]        # (B, T-1, 3) inputs
         y      = x[:, 1:,  :]        # (B, T-1, 3) targets
         seq_len = (x_len - 1).clamp(min=1)
 
-        params = model(x_in, c, c_len, seq_len)
+        params = model(x_in, c, c_len)
         loss   = mdn_loss(params, y, seq_len) / cfg.grad_accum_steps
         loss.backward()
         running_loss += loss.item() * cfg.grad_accum_steps
@@ -130,9 +139,9 @@ def train(cfg: Config | None = None):
             t0 = time.time()
 
         if (step + 1) % cfg.checkpoint_every == 0:
-            _save(model, optimizer, step + 1, cfg)
+            _save(model, optimizer, scheduler, step + 1, cfg)
 
-    _save(model, optimizer, cfg.total_steps, cfg)
+    _save(model, optimizer, scheduler, cfg.total_steps, cfg)
     print("Training complete.")
 
 

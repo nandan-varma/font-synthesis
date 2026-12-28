@@ -2,22 +2,32 @@
 # overnight.sh — extract data, train, generate a proof SVG
 set -euo pipefail
 
+if [ -n "${PYTHON:-}" ]; then
+    PY="$PYTHON"
+elif [ -x "venv/bin/python" ]; then
+    PY="venv/bin/python"
+elif [ -x ".venv/bin/python" ]; then
+    PY=".venv/bin/python"
+else
+    PY="python3"
+fi
+
 mkdir -p logs img model/data/raw model/data/processed model/checkpoint
 
 echo "=== Handwriting Synthesis — Overnight Training ==="
 echo ""
 
 # 1. MPS check
-python3 -c "
+"$PY" -c "
 import torch
 if torch.backends.mps.is_available():
     print('MPS (Apple Metal GPU) detected — M4 acceleration enabled')
 else:
-    print('WARNING: MPS not available, training on CPU (will be slow)')
+    print('WARNING: MPS not available, training on CPU/CUDA (will be slow on CPU)')
 "
 
-# 2. Extract xml.tgz.zip → original/ (writer ID metadata)
-python3 scripts/prepare_data.py --extract-only
+# 2. Extract IAM archives into model/data/raw/
+"$PY" scripts/prepare_data.py --extract-only
 
 # 3. Check for required IAM stroke data
 if [ ! -d "model/data/raw/lineStrokes" ] || [ ! -d "model/data/raw/ascii" ]; then
@@ -25,7 +35,7 @@ if [ ! -d "model/data/raw/lineStrokes" ] || [ ! -d "model/data/raw/ascii" ]; the
     echo "ERROR: IAM On-Line stroke data not found."
     echo ""
     echo "Register (free) at:"
-    echo "  https://fki.tic.teia.ch/databases/iam-on-line-handwriting-database"
+    echo "  https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database"
     echo ""
     echo "Download these two archives and place them in the project root:"
     echo "  lineStrokes-all.tar.gz   (~100 MB)"
@@ -39,7 +49,7 @@ fi
 if [ ! -f "model/data/processed/x.npy" ]; then
     echo ""
     echo "--- Preparing training data ---"
-    python3 scripts/prepare_data.py
+    "$PY" scripts/prepare_data.py
 fi
 
 echo ""
@@ -48,9 +58,9 @@ LOG="logs/train_$(date +%Y%m%d_%H%M).log"
 echo "Log: $LOG"
 echo ""
 
-python3 -m handwriting.train 2>&1 | tee "$LOG"
+"$PY" -m handwriting.train 2>&1 | tee "$LOG"
 
 echo ""
 echo "--- Generating proof SVG ---"
-python3 main.py "The quick brown fox jumps over the lazy dog" --style 0 -o img/overnight_result.svg
+"$PY" main.py "The quick brown fox jumps over the lazy dog" --style 0 -o img/overnight_result.svg
 echo "Done. Open img/overnight_result.svg to inspect the result."

@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from .alphabet import VOCAB_SIZE
+
 
 @dataclass
 class Config:
@@ -7,7 +9,7 @@ class Config:
     lstm_size: int = 512
     output_mixtures: int = 30
     attention_mixtures: int = 10
-    vocab_size: int = 65
+    vocab_size: int = VOCAB_SIZE
 
     # Training
     batch_size: int = 32

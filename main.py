@@ -1,9 +1,7 @@
 import argparse
-import os
 import sys
 
 from handwriting import generate, draw_svg
-from handwriting.draw import alphabet
 
 
 def main():
@@ -16,9 +14,9 @@ def main():
     args = parser.parse_args()
 
     text = args.text if args.text is not None else sys.stdin.read()
-    lines = [l for l in text.strip().split("\n") if l]
-
-    os.makedirs("img", exist_ok=True)
+    lines = [line for line in text.strip().splitlines() if line]
+    if not lines:
+        parser.error("No text to render")
 
     strokes = generate(
         lines=lines,

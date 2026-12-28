@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .alphabet import alphabet
+from .alphabet import VOCAB_SIZE
 
 State = namedtuple('State', ['h1', 'c1', 'h2', 'c2', 'h3', 'c3', 'kappa', 'w'])
 
@@ -19,7 +19,7 @@ class HandwritingRNN(nn.Module):
         lstm_size: int = 512,
         output_mixtures: int = 30,
         attention_mixtures: int = 10,
-        vocab_size: int = 65,
+        vocab_size: int = VOCAB_SIZE,
     ):
         super().__init__()
         self.lstm_size = lstm_size
@@ -105,7 +105,6 @@ class HandwritingRNN(nn.Module):
         x: torch.Tensor,      # (B, T, 3)
         c: torch.Tensor,      # (B, T_c)
         c_len: torch.Tensor,  # (B,) int
-        x_len: torch.Tensor,  # (B,) int  (unused in forward but kept for API symmetry)
     ) -> torch.Tensor:
         """Teacher-forcing pass. Returns MDN params (B, T, output_units)."""
         B, T, _ = x.shape
@@ -153,8 +152,6 @@ class HandwritingRNN(nn.Module):
 
             char_pos = int(phi.squeeze(0).argmax().item())
             if char_pos >= c_len - 1 and x_t[0, 2].item() > 0.5:
-                break
-            if char_pos >= c_len:
                 break
 
         return np.array(strokes)  # (T, 3)
